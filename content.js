@@ -1,17 +1,53 @@
-let replies = safeParse("replies", {});
-let pinned = safeParse("pinned", []);
+let replies = {};
+let pinned = [];
 
 function safeParse(key, fallback) {
     try {
-        return JSON.parse(localStorage.getItem(key)) || fallback;
+        const raw = localStorage.getItem(key);
+        return raw ? JSON.parse(raw) : fallback;
     } catch {
         return fallback;
     }
 }
 
+function loadPersistedData() {
+    return new Promise((resolve) => {
+        const fallbackReplies = safeParse("replies", {});
+        const fallbackPinned = safeParse("pinned", []);
+
+        if (!chrome || !chrome.storage || !chrome.storage.local) {
+            replies = fallbackReplies;
+            pinned = fallbackPinned;
+            resolve();
+            return;
+        }
+
+        chrome.storage.local.get(["replies", "pinned"], (result) => {
+            const storedReplies = result && result.replies && typeof result.replies === "object" ? result.replies : fallbackReplies;
+            const storedPinned = Array.isArray(result && result.pinned) ? result.pinned : fallbackPinned;
+
+            replies = storedReplies;
+            pinned = storedPinned;
+
+            try {
+                localStorage.setItem("replies", JSON.stringify(replies));
+                localStorage.setItem("pinned", JSON.stringify(pinned));
+            } catch { }
+
+            resolve();
+        });
+    });
+}
+
 function saveAll() {
-    localStorage.setItem("replies", JSON.stringify(replies));
-    localStorage.setItem("pinned", JSON.stringify(pinned));
+    try {
+        localStorage.setItem("replies", JSON.stringify(replies));
+        localStorage.setItem("pinned", JSON.stringify(pinned));
+    } catch { }
+
+    if (chrome && chrome.storage && chrome.storage.local) {
+        chrome.storage.local.set({ replies, pinned }, () => { });
+    }
 }
 
 function init() {
@@ -25,20 +61,28 @@ function init() {
     sidebar.id = "crm-sidebar";
 
     sidebar.innerHTML = `
-        <div class="crm-header">
+        <div class="crm-header" id="crm-header">
             <span>Quick Replies</span>
             <button id="closeSidebar">✖</button>
         </div>
 
-        <input type="text" id="searchBox" placeholder="Search replies..." />
+        <div class="crm-controls">
+            <input type="text" id="searchBox" placeholder="Search replies..." />
 
-        <div class="add-box">
-            <input id="newKey" placeholder="Reply name" />
-            <textarea id="newValue" placeholder="Reply text (Ctrl+Enter)"></textarea>
-            <button id="addReplyBtn">Add Reply</button>
+            <div class="add-box">
+                <input id="newKey" placeholder="Reply name" />
+                <textarea id="newValue" placeholder="Reply text (Ctrl+Enter)"></textarea>
+                <button id="addReplyBtn">Add Reply</button>
+            </div>
+
+            <div class="crm-actions">
+                <button id="exportRepliesBtn" class="secondary-btn">Export</button>
+                <button id="importRepliesBtn" class="secondary-btn">Import</button>
+                <input type="file" id="importRepliesInput" accept="application/json" hidden />
+            </div>
         </div>
 
-        <div id="replies"></div>
+        <div id="replies" class="crm-replies"></div>
     `;
 
     document.body.appendChild(toggle);
@@ -46,9 +90,54 @@ function init() {
 
     const container = document.getElementById("replies");
     const searchBox = document.getElementById("searchBox");
+    const newKey = document.getElementById("newKey");
+    const newValue = document.getElementById("newValue");
+    const addReplyBtn = document.getElementById("addReplyBtn");
+    const exportBtn = document.getElementById("exportRepliesBtn");
+    const importBtn = document.getElementById("importRepliesBtn");
+    const importInput = document.getElementById("importRepliesInput");
 
     toggle.onclick = () => sidebar.classList.toggle("open");
     document.getElementById("closeSidebar").onclick = () => sidebar.classList.remove("open");
+
+    function exportReplies() {
+        const data = { replies, pinned };
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = `crm-replies-${Date.now()}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+    }
+
+    async function importReplies(file) {
+        if (!file) return;
+
+        try {
+            const text = await file.text();
+            const data = JSON.parse(text);
+
+            const nextReplies = data && typeof data === "object" && data.replies && typeof data.replies === "object" ? data.replies : {};
+            const nextPinned = Array.isArray(data && data.pinned) ? data.pinned.filter(item => nextReplies[item]) : [];
+
+            replies = nextReplies;
+            pinned = nextPinned;
+            saveAll();
+            render(searchBox.value);
+            alert("Replies imported successfully.");
+        } catch {
+            alert("Invalid backup file. Please choose a valid CRM replies JSON file.");
+        }
+    }
+
+    exportBtn.onclick = exportReplies;
+    importBtn.onclick = () => importInput.click();
+    importInput.onchange = (event) => {
+        const file = event.target.files && event.target.files[0];
+        if (file) importReplies(file);
+        importInput.value = "";
+    };
 
     document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") sidebar.classList.remove("open");
@@ -78,6 +167,8 @@ function init() {
             return;
         }
 
+        const fragment = document.createDocumentFragment();
+
         keys.forEach(key => {
             const row = document.createElement("div");
             row.className = "reply-row";
@@ -89,6 +180,7 @@ function init() {
             btn.onclick = () => send(replies[key]);
 
             const pin = document.createElement("button");
+            pin.className = "icon-btn";
             pin.innerText = pinned.includes(key) ? "📌" : "📍";
             pin.onclick = () => {
                 if (pinned.includes(key)) {
@@ -101,6 +193,7 @@ function init() {
             };
 
             const editValue = document.createElement("button");
+            editValue.className = "icon-btn";
             editValue.innerText = "✏️";
             editValue.onclick = () => {
                 const newText = prompt("Edit reply:", replies[key]);
@@ -111,6 +204,7 @@ function init() {
             };
 
             const editKey = document.createElement("button");
+            editKey.className = "icon-btn";
             editKey.innerText = "📝";
             editKey.onclick = () => {
                 const newKey = prompt("Rename key:", key);
@@ -130,8 +224,10 @@ function init() {
             row.appendChild(editValue);
             row.appendChild(editKey);
 
-            container.appendChild(row);
+            fragment.appendChild(row);
         });
+
+        container.appendChild(fragment);
     }
 
     render();
@@ -199,7 +295,7 @@ function init() {
         }, 200);
     });
 
-    document.getElementById("addReplyBtn").onclick = () => {
+    addReplyBtn.onclick = () => {
         const key = newKey.value.trim();
         const value = newValue.value.trim();
 
@@ -214,11 +310,13 @@ function init() {
         render(searchBox.value);
     };
 
-    document.getElementById("newValue").addEventListener("keydown", (e) => {
+    newValue.addEventListener("keydown", (e) => {
         if (e.key === "Enter" && e.ctrlKey) {
-            document.getElementById("addReplyBtn").click();
+            addReplyBtn.click();
         }
     });
 }
 
-window.addEventListener("load", init);
+window.addEventListener("load", () => {
+    loadPersistedData().then(init);
+});
