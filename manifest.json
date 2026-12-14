@@ -10,7 +10,7 @@
     "content_scripts": [
         {
             "matches": [
-                "https://old-app.easyconfirm.net/*"
+                "https://app.easyconfirm.net/*"
             ],
             "js": [
                 "content.js"
